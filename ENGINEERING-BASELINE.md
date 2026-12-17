@@ -99,6 +99,7 @@ not the first.
   (e.g. receipt upload → parse; a full sync run).
 - **These must pass in CI before the TrueNAS runner deploys.** A red test blocks the
   deploy, not just the PR.
+- **TDD:** new logic is built test-first (`tdd` skill, at the seams `to-spec` agreed). It adds to the gated tests above; it never replaces them.
 - Framework per stack: `pytest` via `uv`, `vitest` / `jest`, `go test`. Tests are
   deterministic — no live network, fake the clock / IO.
 
@@ -106,6 +107,11 @@ not the first.
 - Expose **`/healthz`** (or `/health`) returning 200 + app version + a quick check of
   critical deps (e.g. DB reachable). Wire it into the compose **`healthcheck:`** so
   restarts and the reverse proxy can tell live from dead.
+- **The deploy's post-restart health check must poll, not `sleep N` once.** A fixed
+  sleep then a single `curl` flakes the deploy whenever a cold start (DB migrate, WAL
+  checkpoint, model/OCR init) runs past the wait — the container comes up healthy but
+  the deploy is already marked failed. Retry-loop it: poll every 5s for up to ~120s,
+  pass on the first 200 (`for i in $(seq 1 24); do curl -sf … && exit 0; sleep 5; done`).
 - **Validate required config at startup** — a missing / invalid required value
   (signing key, DB path, required secret) **fails closed** at boot with a clear log
   line, never a silent default (matches SECURITY-BASELINE → Secrets).
@@ -148,6 +154,16 @@ without guessing.
      build date, channel.
 - **Bump `VERSION` (or the tag) on meaningful releases;** the SHA changes every build
   automatically, so provenance is never stale.
+- **Prune old GHCR image versions.** Every push builds a new `:sha-<short>` image
+  alongside `:latest` for rollback — with no cleanup that accumulates forever and
+  exhausts the account's shared Actions+Packages storage quota (500MB free tier,
+  shared across all your repos). The `build` job must also disable the per-build
+  artifact upload (`DOCKER_BUILD_SUMMARY: false` env on the `docker/build-push-action`
+  step — it's not needed since build metadata is already baked into OCI labels) and a
+  `cleanup` job (`needs: deploy` — **not** `build`, or it races deploy's own pull of
+  the image it's pruning) must prune old container versions with
+  `actions/delete-package-versions@v5`, `min-versions-to-keep: 10`. See
+  `templates/deploy-ghcr-cleanup-job.yml` for the exact job to append to `deploy.yml`.
 
 ## 9. Dependencies
 - **Commit lockfiles** — `uv.lock`, `package-lock.json`, `go.sum`. Builds are
@@ -158,6 +174,7 @@ without guessing.
   + the gated tests (**Testing**) decide whether they merge.
 
 ## 10. Git & pull-request workflow
+- **Tickets:** work comes from issues (Matt Pocock `to-tickets`): one PR per ticket, body ends `Fixes #N`. Keep the PR template checklist; put the `pr` skill's Summary/Evidence/Merge Danger sections above it.
 - **Branch naming:** `feat/…`, `fix/…`, `chore/…`, `docs/…` off `main`.
 - **Commits:** imperative, scoped to one logical change. When a change touches
   auth / sessions / secrets / Dockerfile, say so in the message ("Security baseline: …").
@@ -174,7 +191,7 @@ without guessing.
 - **README is required** and documents: what the app is, how to run / build it locally
   (the actual `uv` / `npm` commands, and `./dev.ps1` to run the container), how it
   deploys, and **the auth flow** for that app.
-- **ADRs for non-obvious decisions:** a short `docs/adr/NNN-title.md` (context /
+- **ADRs for non-obvious decisions:** a short `docs/adr/NNNN-title.md` (4-digit, e.g. `0001-...`, as `domain-modeling` writes them) (context /
   decision / consequences). One paragraph is fine — the point is future-you knows
   *why*.
 - Keep the `AGENTS.md` baseline block in every repo (with the `CLAUDE.md` stub that
